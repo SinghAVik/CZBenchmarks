@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# =============================================================================
+# filemap.sh  -  print a structural summary of a text file (plain or gzip).
+#
+# It answers four questions about an unknown file:
+#   1. What is the file?          (size, compression, text or binary)
+#   2. How are fields separated?  (tab, comma or space; line endings)
+#   3. What kinds of rows exist?  (ROW TYPES: marker + number of fields)
+#   4. How are the rows grouped?  (BLOCKS: runs of the same row type)
+#
+# Usage:
+#   filemap.sh [-d tab|comma|space] [-b MAX_BLOCKS] FILE
+#
+#   -d   force the field separator (default: guess from the first 1000 lines)
+#   -b   print at most this many blocks (default: 50)
+#
+# Needs only bash, gzip, awk and coreutils. Reads the file once for the
+# main summary, so a 500 MB .gz file takes about a minute.
+# =============================================================================
+
+set -euo pipefail
+
+# -----------------------------------------------------------------------------
+# Part 0. Read the options.
+# -----------------------------------------------------------------------------
+delim=""          # empty = guess it
+max_blocks=50     # stop printing blocks after this many
+
+while getopts "d:b:h" opt; do
+    case "$opt" in
+        d) delim="$OPTARG" ;;
+        b) max_blocks="$OPTARG" ;;
+        h) sed -n '2,20p' "$0"; exit 0 ;;   # print the header comment as help
+        *) echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] FILE" >&2; exit 1 ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+if [ $# -ne 1 ] || [ ! -f "$1" ]; then
+    echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] FILE" >&2
+    exit 1
+fi
+file="$1"
+
+# A helper that prints the file as text, whether it is gzip or not.
+# 'gzip -dc -f' decompresses gzip files and passes other files through.
+# '|| true' hides the "broken pipe" error when 'head' stops reading early.
+read_file() { gzip -dc -f -- "$file" 2>/dev/null || true; }
+
+# -----------------------------------------------------------------------------
+# Part 1. What is the file?
+# -----------------------------------------------------------------------------
+echo "== FILE"
+echo "path         $file"
+
+# Size in bytes, and in human units (for example 542M).
+bytes=$(stat -c %s -- "$file")
+echo "size         $bytes bytes ($(numfmt --to=iec "$bytes"))"
+
+# Compression: gzip files start with the two bytes 1f 8b.
+magic=$(head -c 2 -- "$file" | od -An -tx1 | tr -d ' \n')
+if [ "$magic" = "1f8b" ]; then
+    echo "compression  gzip"
+else
+    echo "compression  none"
+fi
+
+# The 'file' command gives a second opinion, if it is installed.
+if command -v file >/dev/null 2>&1; then
+    echo "file says    $(file -b -- "$file" | cut -c1-70)"
+fi
+
+# Text or binary: text files have no NUL (zero) bytes. We look at the first
+# 64 KB after decompression. BAM, .cz, bigWig and h5ad files fail this test.
+sample_bytes=$(read_file | head -c 65536 | wc -c)
+text_bytes=$(read_file | head -c 65536 | tr -d '\000' | wc -c)
+if [ "$sample_bytes" -ne "$text_bytes" ]; then
+    echo "content      BINARY (NUL bytes found). Use a format tool, e.g. samtools or czip."
+    exit 0
+fi
+echo "content      text"
+
+# -----------------------------------------------------------------------------
+# Part 2. How are fields separated? (looks at the first 1000 lines only)
+# -----------------------------------------------------------------------------
+echo
+echo "== SEPARATOR (from the first 1000 lines)"
+
+# Windows files end lines with \r\n. Count lines that end with \r.
+crlf=$(read_file | head -n 1000 | grep -c $'\r$' || true)
+if [ "$crlf" -gt 0 ]; then
+    echo "line ends    Windows (\\r\\n) in $crlf of the first 1000 lines"
+else
+    echo "line ends    Unix (\\n)"
+fi
+
+# Guess the separator: for tab, comma and space, count in how many lines it
+# appears. The one found in the most lines wins (ties go to tab, then comma).
+if [ -z "$delim" ]; then
+    delim=$(read_file | head -n 1000 | awk '
+        index($0, "\t") { t++ }
+        index($0, ",")  { c++ }
+        index($0, " ")  { s++ }
+        END {
+            best = "tab"; n = t + 0
+            if (c > n) { best = "comma"; n = c }
+            if (s > n) { best = "space"; n = s }
+            if (n == 0) best = "none"
+            print best
+        }')
+    echo "separator    $delim (guessed; use -d to change)"
+else
+    echo "separator    $delim (set with -d)"
+fi
+
+# Turn the separator name into an awk field separator.
+case "$delim" in
+    tab|none) fs=$'\t' ;;
+    comma)    fs="," ;;
+    space)    fs=" " ;;        # in awk, " " means "runs of spaces or tabs"
+    *) echo "Unknown separator: $delim (use tab, comma or space)" >&2; exit 1 ;;
+esac
+
+# Quotes in a comma file can hide commas inside a field ("Smith, J").
+# Then the field counts below can be wrong.
+if [ "$delim" = "comma" ] && read_file | head -n 1000 | grep -q '"'; then
+    echo "WARNING      quotes found: commas inside quotes are counted as separators"
+fi
+
+# -----------------------------------------------------------------------------
+# Part 3 and 4. Row types and blocks (one pass over the whole file).
+#
+# Definitions used below:
+#   marker    the class of the first character of a line:
+#               ! # [ > @ "  are kept as they are (common header markers)
+#               A = a letter, 0 = a digit, blank = an empty line,
+#               any other first character is kept as it is.
+#   fields    the number of fields on the line (empty fields count too).
+#   filled    the number of fields that are not empty.
+#   row type  marker + fields. Example: '"' with 146 fields.
+#   block     a run of consecutive lines with the same row type.
+#   pattern   the first field with every digit changed to 9, cut to 15
+#             characters. Example: cg00000029 -> cg99999999.
+#             It shows the naming style of the rows without listing all IDs.
+# -----------------------------------------------------------------------------
+read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" '
+
+# ---- Small helper functions --------------------------------------------------
+
+# marker_of(line): the class of the first character.
+function marker_of(line,    c) {
+    if (line == "") return "blank"
+    c = substr(line, 1, 1)
+    if (c ~ /[A-Za-z]/) return "A"
+    if (c ~ /[0-9]/)    return "0"
+    return c
+}
+
+# pattern_of(field): digits -> 9, at most 15 characters.
+function pattern_of(f) {
+    gsub(/[0-9]/, "9", f)
+    if (f == "") return "(empty)"
+    return substr(f, 1, 15)
+}
+
+# short(line): one line made short and readable for the EXAMPLE column.
+function short(line) {
+    gsub(/\t/, " | ", line)          # show tabs as " | "
+    if (length(line) > 70) line = substr(line, 1, 67) "..."
+    return line
+}
+
+# top3(): the three most common patterns of the current block, with counts.
+# It also says how many different patterns the block had.
+function top3(    p, i, best, bestn, out, used, k) {
+    out = ""
+    delete used
+    for (k = 1; k <= 3; k++) {
+        best = ""; bestn = 0
+        for (p in bpat) if (!(p in used) && bpat[p] > bestn) { best = p; bestn = bpat[p] }
+        if (bestn == 0) break
+        used[best] = 1
+        out = out (out == "" ? "" : ", ") best " (" bestn ")"
+    }
+    return bnpat (bnpat >= 1000 ? "+" : "") " distinct: " out
+}
+
+# close_block(): print the block that just ended (if we still print blocks).
+function close_block() {
+    nblocks++
+    if (nblocks <= max_blocks) {
+        printf "%-6d %-17s %-9d %-6s %-7d %s\n", nblocks, \
+            (bstart == bend ? bstart : bstart "-" bend), bend - bstart + 1, \
+            bmark, bnf, top3()
+        printf "       example: %s\n", bexample
+    }
+    delete bpat
+    bnpat = 0
+}
+
+# ---- Before the first line: print the BLOCKS table header ---------------------
+BEGIN {
+    print ""
+    print "== BLOCKS (runs of consecutive lines with the same marker and field count)"
+    printf "%-6s %-17s %-9s %-6s %-7s %s\n", "BLOCK", "LINES", "ROWS", "MARKER", "FIELDS", "FIRST-FIELD PATTERNS"
+}
+
+# ---- For every line --------------------------------------------------------
+{
+    # Blank lines have 0 fields. "none" means one field per line.
+    nf = ($0 == "") ? 0 : (sep == "none" ? 1 : NF)
+    mark = marker_of($0)
+    key = mark SUBSEP nf                  # the row type of this line
+
+    # Count filled (not empty) fields. This loop is the slowest part.
+    filled = 0
+    for (i = 1; i <= nf; i++) if ($i != "") filled++
+
+    # Row type totals for the whole file.
+    if (!(key in tcount)) { torder[++ntypes] = key; tfirst[key] = NR; tmin[key] = filled; tmax[key] = filled }
+    tcount[key]++
+    if (filled < tmin[key]) tmin[key] = filled
+    if (filled > tmax[key]) tmax[key] = filled
+
+    # A new row type starts a new block.
+    if (NR > 1 && key != bkey) close_block()
+    if (NR == 1 || key != bkey) {
+        bkey = key; bstart = NR; bmark = mark; bnf = nf
+        bexample = short($0)
+        if (key in tblocks) tblocks[key]++; else tblocks[key] = 1
+    }
+    bend = NR
+
+    # Count the first-field pattern in this block. Stop adding new patterns
+    # after 1000 different ones, so memory stays small (e.g. DNA sequences).
+    p = pattern_of(nf > 0 ? $1 : "")
+    if (p in bpat) bpat[p]++
+    else if (bnpat < 1000) { bpat[p] = 1; bnpat++ }
+}
+
+# ---- After the last line: close the last block, print ROW TYPES ------------
+END {
+    if (NR > 0) close_block()
+    if (nblocks > max_blocks)
+        printf "... %d more blocks not shown (use -b to show more)\n", nblocks - max_blocks
+
+    print ""
+    print "== ROW TYPES (all lines with the same marker and field count)"
+    printf "%-6s %-7s %-10s %-8s %-11s %s\n", "MARKER", "FIELDS", "ROWS", "BLOCKS", "FILLED", "FIRST AT LINE"
+    for (i = 1; i <= ntypes; i++) {
+        k = torder[i]
+        split(k, part, SUBSEP)
+        printf "%-6s %-7d %-10d %-8d %-11s %d\n", part[1], part[2], tcount[k], tblocks[k], \
+            (tmin[k] == tmax[k] ? tmin[k] : tmin[k] "-" tmax[k]), tfirst[k]
+    }
+
+    print ""
+    print "== TOTAL"
+    printf "lines        %d\n", NR
+    printf "row types    %d\n", ntypes
+    printf "blocks       %d\n", nblocks
+}'
