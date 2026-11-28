@@ -143,7 +143,14 @@ fi
 #             characters. Example: cg00000029 -> cg99999999.
 #             It shows the naming style of the rows without listing all IDs.
 # -----------------------------------------------------------------------------
-read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" '
+# Show a progress counter only when the output goes to a terminal
+# ('-t 2' is true when stderr is a screen, false when it is a file).
+progress=0
+[ -t 2 ] && progress=1
+echo
+echo "Reading the whole file (large files take a minute)..."
+
+read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" -v progress="$progress" '
 
 # ---- Small helper functions --------------------------------------------------
 
@@ -163,7 +170,7 @@ function pattern_of(f) {
     return substr(f, 1, 15)
 }
 
-# short(line): one line made short and readable for the EXAMPLE column.
+# short(line): one line made short and readable, for the "first" line.
 function short(line) {
     gsub(/\t/, " | ", line)          # show tabs as " | "
     if (length(line) > 70) line = substr(line, 1, 67) "..."
@@ -171,42 +178,64 @@ function short(line) {
 }
 
 # top3(): the three most common patterns of the current block, with counts.
+# Ties are broken alphabetically, so every awk version gives the same output.
 # It also says how many different patterns the block had.
-function top3(    p, i, best, bestn, out, used, k) {
+function top3(    p, best, bestn, out, used, k) {
     out = ""
     delete used
     for (k = 1; k <= 3; k++) {
         best = ""; bestn = 0
-        for (p in bpat) if (!(p in used) && bpat[p] > bestn) { best = p; bestn = bpat[p] }
+        for (p in bpat) {
+            if (p in used) continue
+            if (bpat[p] > bestn || (bpat[p] == bestn && p < best)) { best = p; bestn = bpat[p] }
+        }
         if (bestn == 0) break
         used[best] = 1
         out = out (out == "" ? "" : ", ") best " (" bestn ")"
     }
+    if (bnpat > 3) out = out ", ..."
     return bnpat (bnpat >= 1000 ? "+" : "") " distinct: " out
 }
 
+# clear_progress(): remove the progress counter from the screen.
+function clear_progress() {
+    if (progress) printf "\r%60s\r", "" > "/dev/stderr"
+}
+
 # close_block(): print the block that just ended (if we still print blocks).
+# Layout: one paragraph per block. A blank-line block gets only its first line.
 function close_block() {
     nblocks++
     if (nblocks <= max_blocks) {
-        printf "%-6d %-17s %-9d %-6s %-7d %s\n", nblocks, \
+        clear_progress()
+        printf "BLOCK %-4d lines %-17s (%d %s)\n", nblocks, \
             (bstart == bend ? bstart : bstart "-" bend), bend - bstart + 1, \
-            bmark, bnf, top3()
-        printf "       example: %s\n", bexample
+            (bend == bstart ? "row" : "rows")
+        if (bmark != "blank") {
+            printf "  marker    %-6s fields %d\n", bmark, bnf
+            printf "  patterns  %s\n", top3()
+            printf "  first     %s\n", bexample
+        } else {
+            printf "  marker    blank (empty line)\n"
+        }
+        print ""
     }
     delete bpat
     bnpat = 0
 }
 
-# ---- Before the first line: print the BLOCKS table header ---------------------
+# ---- Before the first line: print the BLOCKS title -------------------------
 BEGIN {
     print ""
     print "== BLOCKS (runs of consecutive lines with the same marker and field count)"
-    printf "%-6s %-17s %-9s %-6s %-7s %s\n", "BLOCK", "LINES", "ROWS", "MARKER", "FIELDS", "FIRST-FIELD PATTERNS"
+    print ""
 }
 
 # ---- For every line --------------------------------------------------------
 {
+    # Progress counter on the screen, every 100,000 lines.
+    if (progress && NR % 100000 == 0) printf "\r  ... read %d lines", NR > "/dev/stderr"
+
     # Blank lines have 0 fields. "none" means one field per line.
     nf = ($0 == "") ? 0 : (sep == "none" ? 1 : NF)
     mark = marker_of($0)
@@ -241,10 +270,10 @@ BEGIN {
 # ---- After the last line: close the last block, print ROW TYPES ------------
 END {
     if (NR > 0) close_block()
+    clear_progress()
     if (nblocks > max_blocks)
-        printf "... %d more blocks not shown (use -b to show more)\n", nblocks - max_blocks
+        printf "... %d more blocks not shown (use -b to show more)\n\n", nblocks - max_blocks
 
-    print ""
     print "== ROW TYPES (all lines with the same marker and field count)"
     printf "%-6s %-7s %-10s %-8s %-11s %s\n", "MARKER", "FIELDS", "ROWS", "BLOCKS", "FILLED", "FIRST AT LINE"
     for (i = 1; i <= ntypes; i++) {
