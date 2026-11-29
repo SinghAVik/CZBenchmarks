@@ -9,10 +9,13 @@
 #   4. How are the rows grouped?  (BLOCKS: runs of the same row type)
 #
 # Usage:
-#   filemap.sh [-d tab|comma|space] [-b MAX_BLOCKS] FILE
+#   filemap.sh [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] FILE
 #
 #   -d   force the field separator (default: guess from the first 1000 lines)
 #   -b   print at most this many blocks (default: 50)
+#   -p   list every first-field pattern of block number BLOCK, with an example
+#   -f   list every field of block number BLOCK: its number, its value in the
+#        block's first and second line, and in how many rows it is filled
 #
 # Needs only bash, gzip, awk and coreutils. Reads the file once for the
 # main summary, so a 500 MB .gz file takes about a minute.
@@ -25,19 +28,23 @@ set -euo pipefail
 # -----------------------------------------------------------------------------
 delim=""          # empty = guess it
 max_blocks=50     # stop printing blocks after this many
+pattern_block=0   # 0 = do not list all patterns of any block
+field_block=0     # 0 = do not list all fields of any block
 
-while getopts "d:b:h" opt; do
+while getopts "d:b:p:f:h" opt; do
     case "$opt" in
         d) delim="$OPTARG" ;;
         b) max_blocks="$OPTARG" ;;
-        h) sed -n '2,20p' "$0"; exit 0 ;;   # print the header comment as help
-        *) echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] FILE" >&2; exit 1 ;;
+        p) pattern_block="$OPTARG" ;;
+        f) field_block="$OPTARG" ;;
+        h) sed -n '2,23p' "$0"; exit 0 ;;   # print the header comment as help
+        *) echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] FILE" >&2; exit 1 ;;
     esac
 done
 shift $((OPTIND - 1))
 
 if [ $# -ne 1 ] || [ ! -f "$1" ]; then
-    echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] FILE" >&2
+    echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] FILE" >&2
     exit 1
 fi
 file="$1"
@@ -150,7 +157,7 @@ progress=0
 echo
 echo "Reading the whole file (large files take a minute)..."
 
-read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" -v progress="$progress" '
+read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" -v progress="$progress" -v pblock="$pattern_block" -v fblock="$field_block" '
 
 # ---- Small helper functions --------------------------------------------------
 
@@ -197,6 +204,45 @@ function top3(    p, best, bestn, out, used, k) {
     return bnpat (bnpat >= 1000 ? "+" : "") " distinct: " out
 }
 
+# all_patterns(): every pattern of the current block, most common first
+# (ties alphabetical), with one real first field as an example.
+# Used only for the block chosen with -p.
+function all_patterns(    p, n, i, j, tmp, list) {
+    n = 0
+    for (p in bpat) list[++n] = p
+    # Simple selection sort: at most 1000 patterns, so this is fast enough.
+    for (i = 1; i < n; i++)
+        for (j = i + 1; j <= n; j++)
+            if (bpat[list[j]] > bpat[list[i]] || \
+                (bpat[list[j]] == bpat[list[i]] && list[j] < list[i])) {
+                tmp = list[i]; list[i] = list[j]; list[j] = tmp
+            }
+    printf "  all patterns (%d%s):\n", n, (n >= 1000 ? ", list stopped at 1000" : "")
+    printf "    %10s  %-17s %s\n", "COUNT", "PATTERN", "EXAMPLE"
+    for (i = 1; i <= n; i++)
+        printf "    %10d  %-17s %s\n", bpat[list[i]], list[i], substr(bex[list[i]], 1, 40)
+}
+
+# all_fields(): every field of the current block, one per line.
+# Shows the field number, its value in the first and second line of the
+# block, and in how many rows of the block it is not empty.
+# If the first line is a header row, column 2 shows the column names.
+# Used only for the block chosen with -f.
+function all_fields(    i, nrows) {
+    nrows = bend - bstart + 1
+    printf "  all fields (%d):\n", bnf
+    printf "    %-4s %-30s %-30s %s\n", "#", "FIRST LINE", "SECOND LINE", "FILLED ROWS"
+    for (i = 1; i <= bnf; i++)
+        printf "    %-4d %-30s %-30s %d of %d\n", i, cut30(ffirst[i]), \
+            (nrows > 1 ? cut30(fsecond[i]) : "-"), ffill[i], nrows
+}
+
+# cut30(s): at most 30 characters; an empty value is shown as (empty).
+function cut30(s) {
+    if (s == "") return "(empty)"
+    return (length(s) > 30 ? substr(s, 1, 27) "..." : s)
+}
+
 # clear_progress(): remove the progress counter from the screen.
 function clear_progress() {
     if (progress) printf "\r%60s\r", "" > "/dev/stderr"
@@ -215,12 +261,15 @@ function close_block() {
             printf "  marker    %-6s fields %d\n", bmark, bnf
             printf "  patterns  %s\n", top3()
             printf "  first     %s\n", bexample
+            if (nblocks == pblock) all_patterns()
+            if (nblocks == fblock) all_fields()
         } else {
             printf "  marker    blank (empty line)\n"
         }
         print ""
     }
     delete bpat
+    delete bex
     bnpat = 0
 }
 
@@ -260,11 +309,20 @@ BEGIN {
     }
     bend = NR
 
+    # For the block chosen with -f only: keep the fields of its first and
+    # second line, and count in how many rows each field is filled.
+    # (nblocks counts closed blocks, so the current block is nblocks + 1.)
+    if (fblock > 0 && nblocks + 1 == fblock) {
+        if (NR == bstart)     for (i = 1; i <= nf; i++) ffirst[i] = $i
+        if (NR == bstart + 1) for (i = 1; i <= nf; i++) fsecond[i] = $i
+        for (i = 1; i <= nf; i++) if ($i != "") ffill[i]++
+    }
+
     # Count the first-field pattern in this block. Stop adding new patterns
     # after 1000 different ones, so memory stays small (e.g. DNA sequences).
     p = pattern_of(nf > 0 ? $1 : "")
     if (p in bpat) bpat[p]++
-    else if (bnpat < 1000) { bpat[p] = 1; bnpat++ }
+    else if (bnpat < 1000) { bpat[p] = 1; bex[p] = (nf > 0 ? $1 : ""); bnpat++ }
 }
 
 # ---- After the last line: close the last block, print ROW TYPES ------------
@@ -273,6 +331,10 @@ END {
     clear_progress()
     if (nblocks > max_blocks)
         printf "... %d more blocks not shown (use -b to show more)\n\n", nblocks - max_blocks
+    if (pblock > nblocks || (pblock > max_blocks && pblock > 0))
+        printf "NOTE: block %d was not printed, so -p %d listed nothing.\n\n", pblock, pblock
+    if (fblock > nblocks || (fblock > max_blocks && fblock > 0))
+        printf "NOTE: block %d was not printed, so -f %d listed nothing.\n\n", fblock, fblock
 
     print "== ROW TYPES (all lines with the same marker and field count)"
     printf "%-6s %-7s %-10s %-8s %-11s %s\n", "MARKER", "FIELDS", "ROWS", "BLOCKS", "FILLED", "FIRST AT LINE"
