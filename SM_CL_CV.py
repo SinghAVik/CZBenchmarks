@@ -59,6 +59,8 @@ keep = manifest['probe_id'].isin(seriesMatrix.index)
 manifest = manifest[keep]
 manifest.to_csv("cz/manifest_cols.tsv", sep="\t", index=False, header=True)
 
+seriesMatrix = seriesMatrix[seriesMatrix.index.isin(manifest['probe_id'])]
+
 cutHead("raw/GSE41826_series_matrix.txt.gz", "!Sample_", "cz/sample_sheet.tsv")
 
 convert(seriesMatrix, manifest)
