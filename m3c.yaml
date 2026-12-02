@@ -48,7 +48,6 @@ dependencies:
   - nbconvert-webpdf
   - harmonypy
   - xlsxwriter
-  - cytozip
   - upsetplot
   - adjusttext
   - pydot
@@ -66,6 +65,11 @@ dependencies:
   - bioconductor-biocinstaller
   - bioconductor-rhdf5
   - bioconductor-geoquery
+  - htslib
+  - libdeflate
+  - c-compiler
+  - cython
+  - setuptools_scm
   - pip:
     - pysam==0.20.0
     - pybedtools==0.9.1
