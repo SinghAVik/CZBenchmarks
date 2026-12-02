@@ -16,23 +16,17 @@ def cutHead(targetFile, targetFlag, newfileName):
     subset = subset.set_index(0).T
     subset.to_csv(newfileName, sep="\t", index=False, header=True)
     
-
 def processManifest(targetFile, targetCols):
     dataframe = pd.read_csv(targetFile, usecols=targetCols, dtype=str)
     dataframe = dataframe[targetCols]
     dataframe.columns = ["probe_id", "chrom", "pos", "strand", "design"]
 
-    mask = dataframe['chrom'].isna()
-    dataframe.loc[mask, 'chrom'] = 'rs'
-    dataframe.loc[~mask, 'chrom'] = "chr" + dataframe.loc[~mask, 'chrom'] 
+    dataframe['chrom'] = dataframe['chrom'].dropna()
+    dataframe.loc['chrom'] = "chr" + dataframe.loc['chrom'] 
 
+    dataframe['pos'] = dataframe['pos'].dropna().astype(int)
 
-    mask = dataframe['pos'].isna()
-    dataframe.loc[mask, 'pos'] = '0'
-    dataframe['pos'] = dataframe['pos'].astype(int)
-
-    mask = dataframe['strand'].isna()
-    dataframe.loc[mask, 'strand'] = '.'
+    dataframe['strand'] = dataframe['strand'].dropna().astype("category").cat.rename_categories({"F": "+", "R": "-"}).astype(dataframe['strand'].dtype)
 
     return dataframe
 
@@ -42,7 +36,7 @@ def convert(matrix, manifest):
 
         df = pd.DataFrame({"sample_id": sampleId, "probe_id": matrix.index, "beta": matrix[sampleId]})
 
-        array2cz(df, manifest, "cz/samples", output_reference="cz/hm450_probes.cz", sort_col="pos", overwrite=True)
+        array2cz(df, manifest, "cz/samples", output_reference="cz/hm450_probes.cz", keep_IDs=True, sort_col="pos", overwrite=True)
 def renameRepeats(ds):
     if ds.is_unique:
         return ds
