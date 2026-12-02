@@ -21,12 +21,11 @@ def processManifest(targetFile, targetCols):
     dataframe = dataframe[targetCols]
     dataframe.columns = ["probe_id", "chrom", "pos", "strand", "design"]
 
-    dataframe['chrom'] = dataframe['chrom'].dropna()
-    dataframe.loc['chrom'] = "chr" + dataframe.loc['chrom'] 
+    dataframe = dataframe.dropna(subset=['pos'])
 
-    dataframe['pos'] = dataframe['pos'].dropna().astype(int)
-
-    dataframe['strand'] = dataframe['strand'].dropna().astype("category").cat.rename_categories({"F": "+", "R": "-"}).astype(dataframe['strand'].dtype)
+    dataframe['chrom'] = "chr" + dataframe['chrom']
+    dataframe['pos'] = dataframe['pos'].astype(int)
+    dataframe['strand'] = dataframe['strand'].map({"F": "+", "R": "-"})
 
     return dataframe
 
