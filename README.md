@@ -24,3 +24,9 @@ ALLCools: https://github.com/DingWB/ALLCools
 documentation: https://github.com/lhqing/ALLCools
 allcools merge-allc --allc_paths your.allc.path --cpu ${n_jobs} --output_path '${outdir}/${bname}.allc.tsv.gz' --chrom_size_path '${chrom_size_path}'
 ```
+
+## Test & benchmark `deconvolve_bulk`
+Cell type specific cz files: /anvil/projects/x-mcb130189/Wubin/BG/pseudobulk/Subclass/cz
+hg38 reference cz: /anvil/projects/x-mcb130189/Wubin/Ref/hg38/hg38_with_chrL.allc.cz
+CGN & CHN index:  /anvil/projects/x-mcb130189/Wubin/Ref/hg38/hg38_with_chrL.CGN.cz & hg38_with_chrL.CHN.cz
+annotation: /anvil/projects/x-mcb130189/Wubin/BG/clustering/100kb/annotations.tsv
