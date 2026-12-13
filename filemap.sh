@@ -9,13 +9,17 @@
 #   4. How are the rows grouped?  (BLOCKS: runs of the same row type)
 #
 # Usage:
-#   filemap.sh [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] FILE
+#   filemap.sh [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] FILE
 #
 #   -d   force the field separator (default: guess from the first 1000 lines)
 #   -b   print at most this many blocks (default: 50)
 #   -p   list every first-field pattern of block number BLOCK, with an example
 #   -f   list every field of block number BLOCK: its number, its value in the
 #        block's first and second line, and in how many rows it is filled
+#   -n   do not shorten values in the -f and -p lists (default: cut to 30
+#        characters in -f and 40 in -p); -f columns widen to fit
+#   -w   cut values in the -f and -p lists to WIDTH characters instead
+#        (at least 4); -w 0 is the same as -n
 #
 # Needs only bash, gzip, awk and coreutils. Reads the file once for the
 # main summary, so a 500 MB .gz file takes about a minute.
@@ -30,21 +34,31 @@ delim=""          # empty = guess it
 max_blocks=50     # stop printing blocks after this many
 pattern_block=0   # 0 = do not list all patterns of any block
 field_block=0     # 0 = do not list all fields of any block
+nocut=0           # 1 = print -f and -p values in full (set with -n or -w 0)
+width=0           # 0 = default widths (30 in -f, 40 in -p); set with -w
 
-while getopts "d:b:p:f:h" opt; do
+while getopts "d:b:p:f:nw:h" opt; do
     case "$opt" in
         d) delim="$OPTARG" ;;
         b) max_blocks="$OPTARG" ;;
         p) pattern_block="$OPTARG" ;;
         f) field_block="$OPTARG" ;;
-        h) sed -n '2,23p' "$0"; exit 0 ;;   # print the header comment as help
-        *) echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] FILE" >&2; exit 1 ;;
+        n) nocut=1 ;;
+        w) width="$OPTARG"; [ "$OPTARG" = "0" ] && nocut=1 ;;
+        h) sed -n '2,27p' "$0"; exit 0 ;;   # print the header comment as help
+        *) echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] FILE" >&2; exit 1 ;;
     esac
 done
 shift $((OPTIND - 1))
 
+# -w must be a whole number: 0 (no cut) or at least 4 (room for "...").
+if ! [[ "$width" =~ ^[0-9]+$ ]] || { [ "$width" -gt 0 ] && [ "$width" -lt 4 ]; }; then
+    echo "Error: -w needs 0 or a whole number of at least 4" >&2
+    exit 1
+fi
+
 if [ $# -ne 1 ] || [ ! -f "$1" ]; then
-    echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] FILE" >&2
+    echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] FILE" >&2
     exit 1
 fi
 file="$1"
@@ -157,7 +171,7 @@ progress=0
 echo
 echo "Reading the whole file (large files take a minute)..."
 
-read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" -v progress="$progress" -v pblock="$pattern_block" -v fblock="$field_block" '
+read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" -v progress="$progress" -v pblock="$pattern_block" -v fblock="$field_block" -v nocut="$nocut" -v width="$width" '
 
 # ---- Small helper functions --------------------------------------------------
 
@@ -220,7 +234,7 @@ function all_patterns(    p, n, i, j, tmp, list) {
     printf "  all patterns (%d%s):\n", n, (n >= 1000 ? ", list stopped at 1000" : "")
     printf "    %10s  %-17s %s\n", "COUNT", "PATTERN", "EXAMPLE"
     for (i = 1; i <= n; i++)
-        printf "    %10d  %-17s %s\n", bpat[list[i]], list[i], substr(bex[list[i]], 1, 40)
+        printf "    %10d  %-17s %s\n", bpat[list[i]], list[i], cutto(bex[list[i]], pwidth)
 }
 
 # all_fields(): every field of the current block, one per line.
@@ -228,19 +242,32 @@ function all_patterns(    p, n, i, j, tmp, list) {
 # block, and in how many rows of the block it is not empty.
 # If the first line is a header row, column 2 shows the column names.
 # Used only for the block chosen with -f.
-function all_fields(    i, nrows) {
+function all_fields(    i, nrows, w1, w2, v1, v2) {
     nrows = bend - bstart + 1
+    # Column widths: fwidth (30 by default, or -w). With -n or -w 0, the
+    # longest value in each column, so long values are shown in full and
+    # the columns stay lined up.
+    w1 = (fwidth > 10 ? fwidth : 10); w2 = (fwidth > 11 ? fwidth : 11)   # fit the titles
+    if (nocut) {
+        w1 = 11; w2 = 11
+        for (i = 1; i <= bnf; i++) {
+            if (length(cutto(ffirst[i], fwidth)) > w1)  w1 = length(cutto(ffirst[i], fwidth))
+            if (length(cutto(fsecond[i], fwidth)) > w2) w2 = length(cutto(fsecond[i], fwidth))
+        }
+    }
     printf "  all fields (%d):\n", bnf
-    printf "    %-4s %-30s %-30s %s\n", "#", "FIRST LINE", "SECOND LINE", "FILLED ROWS"
+    printf "    %-4s %-" w1 "s %-" w2 "s %s\n", "#", "FIRST LINE", "SECOND LINE", "FILLED ROWS"
     for (i = 1; i <= bnf; i++)
-        printf "    %-4d %-30s %-30s %d of %d\n", i, cut30(ffirst[i]), \
-            (nrows > 1 ? cut30(fsecond[i]) : "-"), ffill[i], nrows
+        printf "    %-4d %-" w1 "s %-" w2 "s %d of %d\n", i, cutto(ffirst[i], fwidth), \
+            (nrows > 1 ? cutto(fsecond[i], fwidth) : "-"), ffill[i], nrows
 }
 
-# cut30(s): at most 30 characters; an empty value is shown as (empty).
-function cut30(s) {
+# cutto(s, w): at most w characters, ending in "..." when cut; an empty
+# value is shown as (empty). With -n or -w 0 the value is returned in full.
+function cutto(s, w) {
     if (s == "") return "(empty)"
-    return (length(s) > 30 ? substr(s, 1, 27) "..." : s)
+    if (nocut) return s
+    return (length(s) > w ? substr(s, 1, w - 3) "..." : s)
 }
 
 # clear_progress(): remove the progress counter from the screen.
@@ -275,6 +302,9 @@ function close_block() {
 
 # ---- Before the first line: print the BLOCKS title -------------------------
 BEGIN {
+    # Value widths for the -f and -p lists: -w if given, else 30 and 40.
+    fwidth = (width > 0 ? width : 30)
+    pwidth = (width > 0 ? width : 40)
     print ""
     print "== BLOCKS (runs of consecutive lines with the same marker and field count)"
     print ""
