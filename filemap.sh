@@ -9,7 +9,7 @@
 #   4. How are the rows grouped?  (BLOCKS: runs of the same row type)
 #
 # Usage:
-#   filemap.sh [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] FILE
+#   filemap.sh [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] [-q] FILE
 #
 #   -d   force the field separator (default: guess from the first 1000 lines)
 #   -b   print at most this many blocks (default: 50)
@@ -20,6 +20,9 @@
 #        characters in -f and 40 in -p); -f columns widen to fit
 #   -w   cut values in the -f and -p lists to WIDTH characters instead
 #        (at least 4); -w 0 is the same as -n
+#   -q   quick: do not count filled fields. With -f, also stop reading right
+#        after the first two lines of block BLOCK, so ROW TYPES and TOTAL
+#        are not printed. Fast on big files when you only need the names.
 #
 # Needs only bash, gzip, awk and coreutils. Reads the file once for the
 # main summary, so a 500 MB .gz file takes about a minute.
@@ -36,8 +39,9 @@ pattern_block=0   # 0 = do not list all patterns of any block
 field_block=0     # 0 = do not list all fields of any block
 nocut=0           # 1 = print -f and -p values in full (set with -n or -w 0)
 width=0           # 0 = default widths (30 in -f, 40 in -p); set with -w
+quick=0           # 1 = skip filled counts, stop early with -f (set with -q)
 
-while getopts "d:b:p:f:nw:h" opt; do
+while getopts "d:b:p:f:nw:qh" opt; do
     case "$opt" in
         d) delim="$OPTARG" ;;
         b) max_blocks="$OPTARG" ;;
@@ -45,8 +49,9 @@ while getopts "d:b:p:f:nw:h" opt; do
         f) field_block="$OPTARG" ;;
         n) nocut=1 ;;
         w) width="$OPTARG"; [ "$OPTARG" = "0" ] && nocut=1 ;;
-        h) sed -n '2,27p' "$0"; exit 0 ;;   # print the header comment as help
-        *) echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] FILE" >&2; exit 1 ;;
+        q) quick=1 ;;
+        h) sed -n '2,30p' "$0"; exit 0 ;;   # print the header comment as help
+        *) echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] [-q] FILE" >&2; exit 1 ;;
     esac
 done
 shift $((OPTIND - 1))
@@ -58,7 +63,7 @@ if ! [[ "$width" =~ ^[0-9]+$ ]] || { [ "$width" -gt 0 ] && [ "$width" -lt 4 ]; }
 fi
 
 if [ $# -ne 1 ] || [ ! -f "$1" ]; then
-    echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] FILE" >&2
+    echo "Usage: $0 [-d tab|comma|space] [-b MAX_BLOCKS] [-p BLOCK] [-f BLOCK] [-n | -w WIDTH] [-q] FILE" >&2
     exit 1
 fi
 file="$1"
@@ -169,9 +174,13 @@ fi
 progress=0
 [ -t 2 ] && progress=1
 echo
-echo "Reading the whole file (large files take a minute)..."
+if [ "$quick" -eq 1 ] && [ "$field_block" -gt 0 ]; then
+    echo "Reading up to block $field_block (-q)..."
+else
+    echo "Reading the whole file (large files take a minute)..."
+fi
 
-read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" -v progress="$progress" -v pblock="$pattern_block" -v fblock="$field_block" -v nocut="$nocut" -v width="$width" '
+read_file | sed 's/\r$//' | awk -F "$fs" -v max_blocks="$max_blocks" -v sep="$delim" -v progress="$progress" -v pblock="$pattern_block" -v fblock="$field_block" -v nocut="$nocut" -v width="$width" -v quick="$quick" '
 
 # ---- Small helper functions --------------------------------------------------
 
@@ -256,10 +265,15 @@ function all_fields(    i, nrows, w1, w2, v1, v2) {
         }
     }
     printf "  all fields (%d):\n", bnf
-    printf "    %-4s %-" w1 "s %-" w2 "s %s\n", "#", "FIRST LINE", "SECOND LINE", "FILLED ROWS"
+    if (quick) printf "    %-4s %-" w1 "s %s\n", "#", "FIRST LINE", "SECOND LINE"
+    else       printf "    %-4s %-" w1 "s %-" w2 "s %s\n", "#", "FIRST LINE", "SECOND LINE", "FILLED ROWS"
     for (i = 1; i <= bnf; i++)
-        printf "    %-4d %-" w1 "s %-" w2 "s %d of %d\n", i, cutto(ffirst[i], fwidth), \
-            (nrows > 1 ? cutto(fsecond[i], fwidth) : "-"), ffill[i], nrows
+        if (quick)          # -q: no filled counts
+            printf "    %-4d %-" w1 "s %s\n", i, cutto(ffirst[i], fwidth), \
+                (nrows > 1 ? cutto(fsecond[i], fwidth) : "-")
+        else
+            printf "    %-4d %-" w1 "s %-" w2 "s %d of %d\n", i, cutto(ffirst[i], fwidth), \
+                (nrows > 1 ? cutto(fsecond[i], fwidth) : "-"), ffill[i], nrows
 }
 
 # cutto(s, w): at most w characters, ending in "..." when cut; an empty
@@ -281,9 +295,13 @@ function close_block() {
     nblocks++
     if (nblocks <= max_blocks) {
         clear_progress()
-        printf "BLOCK %-4d lines %-17s (%d %s)\n", nblocks, \
-            (bstart == bend ? bstart : bstart "-" bend), bend - bstart + 1, \
-            (bend == bstart ? "row" : "rows")
+        if (stopped && nblocks == fblock && bend == NR)   # -q stopped inside this block
+            printf "BLOCK %-4d lines %-17s (stopped after %d rows, -q)\n", nblocks, \
+                bstart "-?", bend - bstart + 1
+        else
+            printf "BLOCK %-4d lines %-17s (%d %s)\n", nblocks, \
+                (bstart == bend ? bstart : bstart "-" bend), bend - bstart + 1, \
+                (bend == bstart ? "row" : "rows")
         if (bmark != "blank") {
             printf "  marker    %-6s fields %d\n", bmark, bnf
             printf "  patterns  %s\n", top3()
@@ -320,9 +338,10 @@ BEGIN {
     mark = marker_of($0)
     key = mark SUBSEP nf                  # the row type of this line
 
-    # Count filled (not empty) fields. This loop is the slowest part.
+    # Count filled (not empty) fields. This loop is the slowest part,
+    # so -q skips it.
     filled = 0
-    for (i = 1; i <= nf; i++) if ($i != "") filled++
+    if (!quick) for (i = 1; i <= nf; i++) if ($i != "") filled++
 
     # Row type totals for the whole file.
     if (!(key in tcount)) { torder[++ntypes] = key; tfirst[key] = NR; tmin[key] = filled; tmax[key] = filled }
@@ -345,7 +364,14 @@ BEGIN {
     if (fblock > 0 && nblocks + 1 == fblock) {
         if (NR == bstart)     for (i = 1; i <= nf; i++) ffirst[i] = $i
         if (NR == bstart + 1) for (i = 1; i <= nf; i++) fsecond[i] = $i
-        for (i = 1; i <= nf; i++) if ($i != "") ffill[i]++
+        if (!quick) for (i = 1; i <= nf; i++) if ($i != "") ffill[i]++
+    }
+
+    # -q with -f: stop once the chosen block has its first two lines, or
+    # once it has ended (a one-line block). END then prints it.
+    if (quick && fblock > 0 && (nblocks >= fblock || (nblocks + 1 == fblock && NR == bstart + 1))) {
+        stopped = 1
+        exit
     }
 
     # Count the first-field pattern in this block. Stop adding new patterns
@@ -357,8 +383,16 @@ BEGIN {
 
 # ---- After the last line: close the last block, print ROW TYPES ------------
 END {
-    if (NR > 0) close_block()
+    # After a -q stop that came after the chosen block ended, the current
+    # line belongs to the next block, which was not read: do not print it.
+    if (NR > 0 && !(stopped && nblocks >= fblock)) close_block()
     clear_progress()
+    if (stopped) {
+        if (fblock > max_blocks)
+            printf "NOTE: block %d was not printed (use -b %d to show it).\n\n", fblock, fblock
+        printf "Stopped at line %d (-q). Run without -q for ROW TYPES and TOTAL.\n", NR
+        exit
+    }
     if (nblocks > max_blocks)
         printf "... %d more blocks not shown (use -b to show more)\n\n", nblocks - max_blocks
     if (pblock > nblocks || (pblock > max_blocks && pblock > 0))
@@ -372,7 +406,7 @@ END {
         k = torder[i]
         split(k, part, SUBSEP)
         printf "%-6s %-7d %-10d %-8d %-11s %d\n", part[1], part[2], tcount[k], tblocks[k], \
-            (tmin[k] == tmax[k] ? tmin[k] : tmin[k] "-" tmax[k]), tfirst[k]
+            (quick ? "-" : (tmin[k] == tmax[k] ? tmin[k] : tmin[k] "-" tmax[k])), tfirst[k]
     }
 
     print ""
@@ -380,4 +414,4 @@ END {
     printf "lines        %d\n", NR
     printf "row types    %d\n", ntypes
     printf "blocks       %d\n", nblocks
-}'
+}' || { s=$?; [ "$s" -eq 141 ] || exit "$s"; }   # 141 = sed/gzip cut off by an early -q stop: not an error
