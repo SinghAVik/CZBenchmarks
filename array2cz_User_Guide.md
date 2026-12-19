@@ -6,8 +6,8 @@ This walkthrough converts Illumina methylation array data from GEO to `.cz` file
 
 * `cz/samples/`: 145 sample files, one for each GSM ID (for example `GSM1024873.cz`).
 * `cz/hm450_probes.cz`: the probe reference file.
-* `cz/sample_sheet.tsv`: the sample information (donor, cell type, sex, age, diagnosis).
-
+* `cz/sample_sheet.tsv`: the sample information from GEO (title, GSM ID, diagnosis, sex, age and other fields).
+* 
 ## 1. Setup
 
 Install cytozip for Python:
@@ -101,6 +101,7 @@ isSample = header.iloc[:, 0].str.startswith("!Sample_")
 sampleSheet = header[isSample].set_index(0).T
 sampleSheet.to_csv("cz/sample_sheet.tsv", sep="\t", index=False)
 ```
+
 ```python
 print(sampleSheet.shape)
 print(sampleSheet[["!Sample_geo_accession", "!Sample_title", "!Sample_characteristics_ch1_1"]].head(3))
@@ -112,7 +113,6 @@ print(sampleSheet[["!Sample_geo_accession", "!Sample_title", "!Sample_characteri
 1            GSM1024873        5175-G         diagnosis: Depression
 2            GSM1024874        5175-N         diagnosis: Depression
 3            GSM1024875         813-N            diagnosis: Control
-
 ```
 
 ### 2.3 Prepare the manifest
@@ -144,13 +144,13 @@ manifest["strand"] = manifest["strand"].map({"F": "+", "R": "-"})
 print(manifest.shape)
 print(manifest.head(3))
 ```
+
 ```text
 (485512, 5)
      probe_id chrom       pos strand design
 0  cg00035864  chrY   8553009      +     II
 1  cg00050873  chrY   9363356      -      I
 2  cg00061679  chrY  25314171      -     II
-
 ```
 
 Optional: save the updated manifest to a TSV file.
@@ -203,13 +203,13 @@ pvals = pvals.reindex(index=betaMatrix.index, columns=betaMatrix.columns)
 ```python
 print(pvals.iloc[:3, :4])
 ```
+
 ```text
             GSM1024873  GSM1024874  GSM1024875  GSM1024876
 ID_REF                                                    
 cg00000029         0.0         0.0         0.0         0.0
 cg00000108         0.0         0.0         0.0         0.0
 cg00000109         0.0         0.0         0.0         0.0
-
 ```
 
 ### 2.6 Build the data table for one sample
@@ -235,6 +235,7 @@ df = pd.DataFrame({
 print(df.shape)
 print(df.head(3))
 ```
+
 ```text
 (480429, 4)
     sample_id    probe_id      beta  pval
@@ -273,6 +274,7 @@ array2cz(df, manifest, "cz/samples",
 ```shell
 czip header -I cz/hm450_probes.cz
 ```
+
 ```text
 magic  :  b'CZIP'
 version  :  0.1
@@ -356,7 +358,7 @@ for gsm in betaMatrix.columns:
     array2cz(df, manifest, "cz/samples",
              output_reference="cz/hm450_probes.cz",
              manifest_name="GPL13534_HumanMethylation450_15017482_v.1.1.csv",
-             value_cols=("beta", "pval"),
+             value_cols=("beta", "pval"), # use ("beta",) if you did not do 2.5
              overwrite=True)
 ```
 
@@ -380,6 +382,6 @@ GSM1024880.cz
 GSM1024881.cz
 GSM1024882.cz
 ```
-There should be a total of 145 files, one for each sample..
+There should be a total of 145 files, one for each sample.
 
 <!-- Later sections go here as ## 3., ## 4., ... (for example: use your own dataset, cz_to_anndata, call_dmr_array, deconvolve_bulk). -->
