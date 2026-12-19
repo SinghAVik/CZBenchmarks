@@ -1,4 +1,4 @@
-# Batch conversion of methylation array samples with `array2cz`
+# Batch conversion of methylation array samples with `array2cz` [Python]
 
 This walkthrough converts Illumina methylation array data from GEO to `.cz` files. The result is one `.cz` file for each sample and one reference file for the probes. The example is GSE41826: 145 samples on the HumanMethylation450 (450K) array. The probe positions are on the hg19 genome build.
 
