@@ -380,6 +380,6 @@ GSM1024880.cz
 GSM1024881.cz
 GSM1024882.cz
 ```
-There should be a total of 145 files.
+There should be a total of 145 files, one for each sample..
 
 <!-- Later sections go here as ## 3., ## 4., ... (for example: use your own dataset, cz_to_anndata, call_dmr_array, deconvolve_bulk). -->
