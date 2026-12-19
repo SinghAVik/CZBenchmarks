@@ -7,7 +7,7 @@ This walkthrough converts Illumina methylation array data from GEO to `.cz` file
 * `cz/samples/`: 145 sample files, one for each GSM ID (for example `GSM1024873.cz`).
 * `cz/hm450_probes.cz`: the probe reference file.
 * `cz/sample_sheet.tsv`: the sample information from GEO (title, GSM ID, diagnosis, sex, age and other fields).
-* 
+
 ## 1. Setup
 
 Install cytozip for Python:
@@ -382,6 +382,7 @@ GSM1024880.cz
 GSM1024881.cz
 GSM1024882.cz
 ```
+
 There should be a total of 145 files, one for each sample.
 
 <!-- Later sections go here as ## 3., ## 4., ... (for example: use your own dataset, cz_to_anndata, call_dmr_array, deconvolve_bulk). -->
