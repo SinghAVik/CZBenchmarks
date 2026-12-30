@@ -266,7 +266,7 @@ array2cz(df, manifest, "cz/samples",
 * `output_reference`: the path of the reference file. `array2cz` writes the manifest columns (`pos`, `probe_id`, `strand`, `design`) to this file. It also writes this path into the header of the sample file.
 * `manifest_name`: a text that goes into the header of the reference file, so you can see which manifest made it.
 * `value_cols`: the columns of `df` to store, in this order. If you did not do 2.5, use `value_cols=("beta",)`.
-* `overwrite=True`: replace files from an earlier run. Without it, `array2cz` stops if a file exists.
+* `overwrite=True`: replace files from an earlier run, by default `array2cz` skips if a file exists.
 
 
 #### Look at the header of the reference file:
@@ -344,6 +344,7 @@ chr1	0.7333006	0.0
 chr1	0.11222132	0.0
 chr1	0.85293895	0.0
 ```
+Each row matches the same row of the reference file, which holds the probe ID and position
 
 ### 2.8 Run `array2cz` for all samples
 
